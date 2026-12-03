@@ -1,7 +1,13 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+
+const SUGGESTIONS = [
+  "Help me plan a productive day",
+  "Explain a difficult topic simply",
+  "Write and improve something",
+];
 
 export default function Home() {
   const [chats, setChats] = useState([]);
@@ -9,29 +15,44 @@ export default function Home() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-
   const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [copiedMessageIndex, setCopiedMessageIndex] = useState(null);
+  const messagesEndRef = useRef(null);
+  const textareaRef = useRef(null);
+  const abortControllerRef = useRef(null);
+  const chatSequenceRef = useRef(0);
 
   // Load saved chats from localStorage
   useEffect(() => {
-    const savedChats = localStorage.getItem("novaChats");
-
-    if (savedChats) {
-      const parsedChats = JSON.parse(savedChats);
-      setChats(parsedChats);
-
-      if (parsedChats.length > 0) {
-        setCurrentChatId(parsedChats[0].id);
+    queueMicrotask(() => {
+      try {
+        const savedChats = localStorage.getItem("novaChats");
+        if (savedChats) {
+          const parsedChats = JSON.parse(savedChats);
+          if (Array.isArray(parsedChats)) {
+            setChats(parsedChats);
+            if (parsedChats.length > 0) {
+              setCurrentChatId(parsedChats[0].id);
+            }
+          }
+        }
+      } catch {
+        localStorage.removeItem("novaChats");
       }
-    }
 
-    setHistoryLoaded(true);
+      setHistoryLoaded(true);
+    });
   }, []);
 
   // Save chats to localStorage
   useEffect(() => {
     if (historyLoaded) {
-      localStorage.setItem("novaChats", JSON.stringify(chats));
+      try {
+        localStorage.setItem("novaChats", JSON.stringify(chats));
+      } catch {
+        // Keep the chat usable if browser storage is unavailable or full.
+      }
     }
   }, [chats, historyLoaded]);
 
@@ -42,22 +63,44 @@ export default function Home() {
 
   const messages = currentChat?.messages || [];
 
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length, loading]);
+
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+      textareaRef.current.style.height =
+        `${Math.min(textareaRef.current.scrollHeight, 160)}px`;
+    }
+  }, [input]);
+
   // Create new chat
   function newChat() {
+    abortControllerRef.current?.abort();
     setCurrentChatId(null);
     setInput("");
     setError("");
+    setLoading(false);
+    setSidebarOpen(false);
   }
 
   // Open previous chat
   function openChat(chatId) {
+    abortControllerRef.current?.abort();
     setCurrentChatId(chatId);
     setInput("");
     setError("");
+    setLoading(false);
+    setSidebarOpen(false);
   }
 
   // Delete chat
   function deleteChat(chatId) {
+    if (currentChatId === chatId) {
+      abortControllerRef.current?.abort();
+      setLoading(false);
+    }
     const updatedChats = chats.filter(
       (chat) => chat.id !== chatId
     );
@@ -75,21 +118,29 @@ export default function Home() {
   async function sendMessage() {
     if (!input.trim() || loading) return;
 
-    const userMessage = {
-      role: "user",
-      content: input.trim(),
-    };
+    await submitMessage(input.trim());
+  }
+
+  async function submitMessage(text) {
+    if (!text.trim() || loading) return;
+
+    const userMessage = { role: "user", content: text.trim() };
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
 
     let chatId = currentChatId;
     let updatedChats = [...chats];
 
     // Create a chat if one doesn't exist
     if (!chatId) {
-      chatId = Date.now().toString();
+      chatId =
+        typeof crypto !== "undefined" && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `chat-${++chatSequenceRef.current}`;
 
       const newConversation = {
         id: chatId,
-        title: input.trim().slice(0, 30),
+        title: text.trim().slice(0, 36),
         messages: [],
         createdAt: new Date().toISOString(),
       };
@@ -129,6 +180,7 @@ export default function Home() {
         body: JSON.stringify({
           messages: updatedMessages,
         }),
+        signal: abortController.signal,
       });
 
       const data = await response.json();
@@ -142,7 +194,6 @@ export default function Home() {
         content: data.reply,
       };
 
-      // Save AI response
       setChats((previousChats) =>
         previousChats.map((chat) =>
           chat.id === chatId
@@ -154,191 +205,232 @@ export default function Home() {
         )
       );
     } catch (error) {
-      setError(error.message || "Something went wrong.");
+      if (error.name !== "AbortError") {
+        setError(error.message || "Something went wrong.");
+      }
     } finally {
+      abortControllerRef.current = null;
       setLoading(false);
     }
   }
 
-  return (
-    <main className="min-h-screen flex bg-gray-100 text-gray-900">
+  function stopResponse() {
+    abortControllerRef.current?.abort();
+  }
 
-      {/* Sidebar */}
-      <aside className="hidden md:flex w-64 bg-white border-r border-gray-200 p-5 flex-col">
+  async function copyMessage(content, index) {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMessageIndex(index);
+      window.setTimeout(() => setCopiedMessageIndex(null), 1600);
+    } catch {
+      setError("Could not copy to the clipboard.");
+    }
+  }
 
-        <h1 className="text-xl font-semibold">
-          Nova AI
-        </h1>
+  const sidebar = (
+    <aside className="sidebar">
+      <div className="brand">
+        <div className="brand-mark" aria-hidden="true">
+          AI
+        </div>
+        <span>Chatbot</span>
+      </div>
 
-        {/* New Chat */}
-        <button
-          onClick={newChat}
-          className="mt-6 border border-gray-300 rounded-lg p-3 text-left hover:bg-gray-100"
-        >
-          + New Chat
-        </button>
+      <button onClick={newChat} className="new-chat-button">
+        <span aria-hidden="true">+</span>
+        New chat
+      </button>
 
-        {/* Chat History */}
-        <div className="mt-6 flex-1 overflow-y-auto">
-
-          <h2 className="text-sm font-medium text-gray-500 mb-3">
-            Chat History
-          </h2>
-
-          {chats.length === 0 && (
-            <p className="text-sm text-gray-400">
-              No conversations yet.
-            </p>
-          )}
-
-          {chats.map((chat) => (
-            <div
-              key={chat.id}
-              className={`flex items-center gap-2 mb-2 rounded-lg ${
-                currentChatId === chat.id
-                  ? "bg-blue-100"
-                  : "hover:bg-gray-100"
-              }`}
+      <div className="history">
+        <p className="history-label">Recent chats</p>
+        {chats.length === 0 && (
+          <p className="empty-history">Your conversations will appear here.</p>
+        )}
+        {chats.map((chat) => (
+          <div
+            key={chat.id}
+            className={`chat-item ${currentChatId === chat.id ? "active" : ""}`}
+          >
+            <button
+              onClick={() => openChat(chat.id)}
+              className="chat-title"
+              title={chat.title}
             >
-              <button
-                onClick={() => openChat(chat.id)}
-                className="flex-1 text-left p-3 text-sm truncate"
-              >
-                {chat.title}
-              </button>
+              {chat.title}
+            </button>
+            <button
+              onClick={() => deleteChat(chat.id)}
+              className="delete-chat"
+              aria-label={`Delete ${chat.title}`}
+              title="Delete chat"
+            >
+              ×
+            </button>
+          </div>
+        ))}
+      </div>
 
-              <button
-                onClick={() => deleteChat(chat.id)}
-                className="px-3 text-gray-400 hover:text-red-600"
-                title="Delete chat"
-              >
-                ×
-              </button>
-            </div>
-          ))}
+      <div className="sidebar-footer">
+        <span className="status-dot" />
+        Chatbot is online
+      </div>
+    </aside>
+  );
 
-        </div>
+  return (
+    <main className="app-shell">
+      <div className="desktop-sidebar">{sidebar}</div>
 
-        <div className="text-sm text-gray-500 mt-4">
-          Built using Next.js and LangChain
-        </div>
+      {sidebarOpen && (
+        <>
+          <button
+            className="sidebar-backdrop"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close sidebar"
+          />
+          <div className="mobile-sidebar">{sidebar}</div>
+        </>
+      )}
 
-      </aside>
-
-      {/* Main Chat */}
-      <section className="flex flex-1 flex-col h-screen">
-
-        {/* Header */}
-        <header className="bg-white border-b border-gray-200 p-4 text-center">
-          <h2 className="font-medium text-lg">
-            Nova AI
-          </h2>
+      <section className="chat-shell">
+        <header className="chat-header">
+          <button
+            className="menu-button"
+            onClick={() => setSidebarOpen(true)}
+            aria-label="Open chat history"
+          >
+            <span />
+            <span />
+            <span />
+          </button>
+          <div>
+            <h1>{currentChat?.title || "Chatbot"}</h1>
+            <p><span className="status-dot" /> Online</p>
+          </div>
+          <button
+            className="header-new-chat"
+            onClick={newChat}
+            title="Start a new chat"
+          >
+            +
+          </button>
         </header>
 
-        {/* Messages */}
-        <div className="flex-1 overflow-y-auto p-4 md:p-8">
+        <div className="messages-panel">
+          {messages.length === 0 ? (
+            <div className="welcome">
+              <div className="welcome-mark" aria-hidden="true">
+                AI
+              </div>
+              <h2>How can I help you today?</h2>
+              <p>Ask a question, explore an idea, or start with one of these.</p>
+              <div className="suggestions">
+                {SUGGESTIONS.map((suggestion) => (
+                  <button
+                    key={suggestion}
+                    onClick={() => submitMessage(suggestion)}
+                    disabled={loading}
+                  >
+                    {suggestion}
+                    <span aria-hidden="true">→</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="message-list">
+              {messages.map((message, index) => (
+                <div
+                  key={`${message.role}-${index}`}
+                  className={`message-row ${message.role}`}
+                >
+                  {message.role === "assistant" && (
+                    <div className="avatar" aria-label="Chatbot">
+                      AI
+                    </div>
+                  )}
+                  <div className="message-stack">
+                    <div className="message-bubble">
+                      {message.role === "assistant" ? (
+                        <div className="prose">
+                          <ReactMarkdown>{message.content}</ReactMarkdown>
+                        </div>
+                      ) : (
+                        <p>{message.content}</p>
+                      )}
+                    </div>
+                    {message.role === "assistant" && (
+                      <button
+                        className="copy-button"
+                        onClick={() => copyMessage(message.content, index)}
+                        title="Copy response"
+                      >
+                        {copiedMessageIndex === index ? "Copied" : "Copy"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
 
-          {messages.length === 0 && (
-            <div className="text-center mt-32">
-              <h1 className="text-2xl font-semibold mb-3">
-                Welcome to Nova AI
-              </h1>
+              {loading && (
+                <div className="message-row assistant">
+                  <div className="avatar" aria-label="Chatbot">
+                    AI
+                  </div>
+                  <div className="typing" aria-label="Chatbot is typing">
+                    <span /><span /><span />
+                  </div>
+                </div>
+              )}
 
-              <p className="text-gray-500">
-                Ask any question to get started.
-              </p>
+              {error && (
+                <div className="error-message">
+                  <span>{error}</span>
+                  <button onClick={() => {
+                    setError("");
+                    const lastUser = [...messages].reverse().find((item) => item.role === "user");
+                    if (lastUser) setInput(lastUser.content);
+                  }}>
+                    Edit & retry
+                  </button>
+                </div>
+              )}
+              <div ref={messagesEndRef} />
             </div>
           )}
-
-          <div className="max-w-3xl mx-auto space-y-5">
-
-            {messages.map((message, index) => (
-              <div
-                key={index}
-                className={`flex ${
-                  message.role === "user"
-                    ? "justify-end"
-                    : "justify-start"
-                }`}
-              >
-                <div
-                  className={`max-w-[85%] rounded-lg p-4 ${
-                    message.role === "user"
-                      ? "bg-blue-600 text-white"
-                      : "bg-white border border-gray-200 text-gray-800"
-                  }`}
-                >
-
-                  {message.role === "assistant" ? (
-                    <div className="prose max-w-none">
-                      <ReactMarkdown>
-                        {message.content}
-                      </ReactMarkdown>
-                    </div>
-                  ) : (
-                    <p className="whitespace-pre-wrap">
-                      {message.content}
-                    </p>
-                  )}
-
-                </div>
-              </div>
-            ))}
-
-            {/* Loading */}
-            {loading && (
-              <div className="text-gray-500 text-sm">
-                Nova AI is typing...
-              </div>
-            )}
-
-            {/* Error */}
-            {error && (
-              <p className="text-red-600 bg-red-100 p-3 rounded-lg">
-                {error}
-              </p>
-            )}
-
-          </div>
         </div>
 
-        {/* Input */}
-        <div className="bg-white border-t border-gray-200 p-4">
-
-          <div className="max-w-3xl mx-auto flex gap-3">
-
+        <div className="composer-wrap">
+          <div className="composer">
             <textarea
+              ref={textareaRef}
               value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
                   sendMessage();
                 }
               }}
-              placeholder="Ask something..."
+              placeholder="Message Chatbot..."
               rows={1}
-              className="flex-1 resize-none border border-gray-300 rounded-lg p-3 outline-none focus:border-blue-500"
+              aria-label="Message Chatbot"
+              disabled={loading}
             />
-
             <button
-              onClick={sendMessage}
-              disabled={loading || !input.trim()}
-              className="bg-blue-600 text-white px-5 rounded-lg hover:bg-blue-700 disabled:opacity-50"
+              onClick={loading ? stopResponse : sendMessage}
+              disabled={loading ? false : !input.trim()}
+              className={`send-button ${loading ? "stop-button" : ""}`}
+              aria-label={loading ? "Stop response" : "Send message"}
+              title={loading ? "Stop response" : "Send message"}
             >
-              Send
+              <span aria-hidden="true">{loading ? "■" : "↑"}</span>
             </button>
-
           </div>
-
-          <p className="text-center text-xs text-gray-500 mt-2">
-            AI responses may not always be accurate.
-          </p>
-
+          <p className="disclaimer">Chatbot can make mistakes. Check important information.</p>
         </div>
-
       </section>
-
     </main>
   );
 }

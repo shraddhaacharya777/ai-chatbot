@@ -1,7 +1,7 @@
 // import "./globals.css";
 
 // export const metadata = {
-//   title: "AI Chatbot",
+//   title: "Chatbot",
 //   description: "A general-purpose AI chatbot",
 // };
 
@@ -16,7 +16,7 @@
 import "./globals.css";
 
 export const metadata = {
-  title: "Nova AI",
+  title: "Chatbot",
   description: "A general-purpose AI chatbot",
 };
 
